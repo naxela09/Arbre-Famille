@@ -22,6 +22,8 @@ const IMPR_CLE_RACINE = "arbre_impression_racine";
 const IMPR_CLE_GENERATIONS = "arbre_impression_generations";
 const IMPR_GENERATIONS_DEFAUT = 5; // anneaux autour du centre (parents = 1, grands-parents = 2…)
 const IMPR_CLE_SEXES = "arbre_impression_sexes";
+const IMPR_CERCLE_MAX = 6; // au-delà, les noms du cercle sont illisibles sur une page A4
+const IMPR_GENERATIONS_LIMITE = 40; // garde-fou (numéros Sosa exacts jusqu'à 2^53)
 const IMPR_DOCX_URL = "https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js";
 // Les 8 lignes, dans l'ordre des numéros d'ancêtres (Sosa 8 à 15) :
 // pour chaque grand-parent (Sosa 4 à 7), la ligne de son père puis celle de sa mère.
@@ -85,7 +87,7 @@ function imprEcrireRacine(id) {
 function imprLireGenerations() {
   try {
     const n = parseInt(window.localStorage.getItem(IMPR_CLE_GENERATIONS), 10);
-    if (n >= 1 && n <= 24) return n;
+    if (n >= 1 && n <= IMPR_GENERATIONS_LIMITE) return n;
   } catch (e) { /* ignoré */ }
   return IMPR_GENERATIONS_DEFAUT;
 }
@@ -145,7 +147,17 @@ function imprConstruireModele({ personnes, modifications, marques, lignes, racin
   // Ancêtres au-delà des 6 générations du diagramme (« Voyage dans le temps »).
   if (typeof LIGNES_COMPLETES !== "undefined") {
     Object.values(LIGNES_COMPLETES).forEach((pool) => Object.values(pool || {}).forEach((base) => {
-      if (!base || parId.has(base.id)) return;
+      if (!base) return;
+      const connu = parId.get(base.id);
+      if (connu) {
+        // Au bord du diagramme, les parents ne sont indiqués que dans LIGNES_COMPLETES :
+        // on complète le lien (sauf s'il a été modifié dans l'app), sinon l'arbre s'arrête là.
+        const modif = (modifications && modifications[base.id]) || {};
+        const ajout = {};
+        ["pereId", "mereId"].forEach((c) => { if (!connu[c] && base[c] && modif[c] === undefined) ajout[c] = base[c]; });
+        if (Object.keys(ajout).length) parId.set(base.id, { ...connu, ...ajout });
+        return;
+      }
       const f = modifications && modifications[base.id] ? { ...base, ...modifications[base.id] } : base;
       if (f.supprime) return;
       parId.set(f.id, f.generation !== undefined ? f : { ...f, generation: 7 });
@@ -174,7 +186,7 @@ function imprConstruireModele({ personnes, modifications, marques, lignes, racin
   while (file.length) {
     const [s, id] = file.shift();
     const p = parId.get(id);
-    if (!p || imprGen(s) >= 24) continue;
+    if (!p || imprGen(s) >= IMPR_GENERATIONS_LIMITE) continue;
     [[p.pereId, 2 * s], [p.mereId, 2 * s + 1]].forEach(([pid, ps]) => {
       if (pid && parId.has(pid)) { poser(ps, pid); file.push([ps, pid]); }
     });
@@ -224,8 +236,8 @@ function imprConstruireModele({ personnes, modifications, marques, lignes, racin
 
   // Cases à afficher : les ancêtres + le chemin qui les relie au centre.
   const inclus = new Set();
-  slots.forEach((t) => { let s = t; while (s >= 1) { inclus.add(s); s = Math.floor(s / 2); } });
-  const D = limite;
+  slots.filter((s) => imprGen(s) <= IMPR_CERCLE_MAX).forEach((t) => { let s = t; while (s >= 1) { inclus.add(s); s = Math.floor(s / 2); } });
+  const D = Math.min(limite, IMPR_CERCLE_MAX); // anneaux dessinés
 
   // Ordre des fiches : ancêtres par numéro Sosa, puis les autres par ligne et année.
   const vus = new Set();
@@ -238,7 +250,7 @@ function imprConstruireModele({ personnes, modifications, marques, lignes, racin
   autres.sort((a, b) => rangLigne(a) - rangLigne(b) || imprTrierParAnnee(a.naissance?.annee ?? null, b.naissance?.annee ?? null));
   autres.forEach((p) => { if (!vus.has(p.id)) { vus.add(p.id); fiches.push(p); } });
 
-  return { sosa, inclus, ancetresIds, generationsMax, D, poids, lignes: IMPR_TOUTES_LIGNES.filter((l) => lignesSet.has(l)), fiches, autres, horsBranches, comptesParLigne, trouverP, tous, centre };
+  return { sosa, inclus, ancetresIds, generationsMax, limite, D, poids, lignes: IMPR_TOUTES_LIGNES.filter((l) => lignesSet.has(l)), fiches, autres, horsBranches, comptesParLigne, trouverP, tous, centre };
 }
 
 // ---------- Lien de parenté avec la personne centrale ----------
@@ -259,7 +271,7 @@ function imprCreerParente({ racine, parId, tous, sosasDe, conjoints, sexes }) {
     while (file.length) {
       const x = file.shift();
       const p = parId.get(x);
-      if (!p || d.get(x) >= 30) continue;
+      if (!p || d.get(x) >= IMPR_GENERATIONS_LIMITE) continue;
       [p.pereId, p.mereId].forEach((y) => { if (y && !d.has(y)) { d.set(y, d.get(x) + 1); file.push(y); } });
     }
     return d;
@@ -358,7 +370,7 @@ function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignes
   while (file.length) {
     const [s, id] = file.shift();
     const p = parId.get(id);
-    if (!p || imprGen(s) >= 24) continue;
+    if (!p || imprGen(s) >= IMPR_GENERATIONS_LIMITE) continue;
     [[p.pereId, 2 * s], [p.mereId, 2 * s + 1]].forEach(([pid, ps]) => {
       if (!pid || !parId.has(pid)) return;
       sosa.set(ps, pid);
@@ -375,7 +387,7 @@ function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignes
 
   // Personnes marquées ★ en plus : descendants, frères et sœurs, oncles, cousins… et conjoints.
   const monte = (id, test, prof) => {
-    const p = id && prof < 30 ? parId.get(id) : null;
+    const p = id && prof < IMPR_GENERATIONS_LIMITE ? parId.get(id) : null;
     return !!p && [p.pereId, p.mereId].some((x) => x && (test(x) || monte(x, test, prof + 1)));
   };
   const parent = (id) => sosasDe.has(id) || monte(id, (x) => sosasDe.has(x), 0)
@@ -395,8 +407,8 @@ function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignes
     else horsBranches++;
   });
 
-  const inclus = new Set(slots);
-  const D = limite;
+  const inclus = new Set(slots.filter((s) => imprGen(s) <= IMPR_CERCLE_MAX));
+  const D = Math.min(limite, IMPR_CERCLE_MAX); // anneaux dessinés
   const fiches = [...ancetresIds].map(trouverP);
   autres.sort((a, b) => imprTrierParAnnee(a.naissance?.annee ?? null, b.naissance?.annee ?? null));
   fiches.push(...autres);
@@ -418,7 +430,7 @@ function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignes
   const presentes = new Set();
   inclus.forEach((s) => { if (s > 1 || inclus.size === 1) lignesDuSlot(s).forEach((l) => presentes.add(l)); });
 
-  return { racine, sosa, inclus, ancetresIds, generationsMax, D, poids: () => 1, couleurSlot, lignes: IMPR_TOUTES_LIGNES.filter((l) => presentes.has(l)), fiches, autres, horsBranches, comptesParLigne: {}, trouverP, tous, centre: racine, parente: imprCreerParente({ racine, parId, tous, sosasDe, conjoints, sexes }) };
+  return { racine, sosa, inclus, ancetresIds, generationsMax, limite, D, poids: () => 1, couleurSlot, lignes: IMPR_TOUTES_LIGNES.filter((l) => presentes.has(l)), fiches, autres, horsBranches, comptesParLigne: {}, trouverP, tous, centre: racine, parente: imprCreerParente({ racine, parId, tous, sosasDe, conjoints, sexes }) };
 }
 
 // ---------- Le cercle (roue des ancêtres), dessiné sur un canvas ----------
@@ -1179,13 +1191,13 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
         h("div", { style: carteStyle },
           h("div", { role: "group", "aria-label": "Nombre de générations", style: { display: "flex", gap: 8, flexWrap: "wrap" } },
             Array.from({ length: modele.generationsMax }, (_, k) => k + 1).filter((n) => racine || n >= 2).map((n) => h("button", {
-              key: n, className: `btn-big${n === modele.D ? " btn-primary" : ""}`, "aria-pressed": n === modele.D,
+              key: n, className: `btn-big${n === modele.limite ? " btn-primary" : ""}`, "aria-pressed": n === modele.limite,
               style: { padding: "8px 16px", fontSize: fs(17), minHeight: 48, minWidth: 52 }, onClick: () => setGenerations(n),
             }, n))),
           h("p", { style: { margin: "12px 0 0", fontSize: fs(15), lineHeight: 1.5 } },
             h("b", null, `${modele.fiches.length + 1} pages`), ` : la couverture, ${modele.ancetresIds.size} ${racine ? "pour cette personne et ses ancêtres directs" : "pour les ancêtres directs"}${modele.autres.length ? `, ${modele.autres.length} pour les personnes ajoutées ★` : ""}.`),
           h("p", { style: { margin: "6px 0 0", fontSize: fs(14), color: INK_SOFT } }, "1 = parents, 2 = grands-parents, 3 = arrière-grands-parents…"),
-          modele.D >= 7 && h("p", { style: { margin: "6px 0 0", fontSize: fs(14), color: "#8B3A3A" } }, "⚠️ À partir de 7 générations, les noms du cercle deviennent très petits sur une page A4.")),
+          modele.limite > IMPR_CERCLE_MAX && h("p", { style: { margin: "6px 0 0", fontSize: fs(14), color: "#8B3A3A" } }, `⚠️ Le cercle montre ${IMPR_CERCLE_MAX} générations au maximum, sinon les noms seraient illisibles. Les ancêtres plus lointains ont leur page, mais pas de case dans le cercle.`)),
 
         titreSection(`${racine ? 3 : 4}. Personnes ajoutées ★ (${modele.autres.length})`),
         modele.autres.length === 0
