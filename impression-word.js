@@ -11,6 +11,8 @@
 // les constantes de app.js (PAPER, INK, ARBRES…) ne sont lues qu'à l'usage.
 // ======================================================================
 
+const IMPR_JSZIP_URL = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+const IMPR_APERCU_URL = "https://cdn.jsdelivr.net/npm/docx-preview@0.4.1/dist/docx-preview.min.js";
 const IMPR_CLE_MARQUES = "arbre_impression_marques";
 const IMPR_CLE_LIGNES = "arbre_impression_lignes";
 const IMPR_CLE_RACINE = "arbre_impression_racine";
@@ -561,17 +563,35 @@ async function imprPastille(p, taille) {
 }
 
 // ---------- Document Word ----------
-async function imprChargerDocx() {
-  if (window.docx) return window.docx;
-  await new Promise((ok, ko) => {
+function imprChargerScript(url) {
+  return new Promise((ok, ko) => {
     const s = document.createElement("script");
-    s.src = IMPR_DOCX_URL;
+    s.src = url;
     s.onload = ok;
     s.onerror = () => ko(new Error("Impossible de charger l'outil Word (vérifiez la connexion internet)."));
     document.head.appendChild(s);
   });
+}
+async function imprChargerDocx() {
+  if (window.docx) return window.docx;
+  await imprChargerScript(IMPR_DOCX_URL);
   if (!window.docx) throw new Error("L'outil Word n'a pas pu être chargé.");
   return window.docx;
+}
+// Outil d'aperçu : il s'installe lui aussi sous le nom window.docx, on remet donc
+// l'outil de création à sa place juste après le chargement.
+let imprOutilApercu = null;
+async function imprChargerApercu() {
+  if (imprOutilApercu) return imprOutilApercu;
+  if (!window.JSZip) await imprChargerScript(IMPR_JSZIP_URL);
+  const createur = window.docx;
+  window.docx = undefined;
+  try {
+    await imprChargerScript(IMPR_APERCU_URL);
+    if (!window.docx || !window.docx.renderAsync) throw new Error("L'aperçu n'a pas pu être chargé.");
+    imprOutilApercu = window.docx;
+  } finally { window.docx = createur; }
+  return imprOutilApercu;
 }
 
 const IMPR_LARGEUR = 10204; // largeur utile A4 en twips (21 cm − 2 × 1,5 cm)
@@ -692,7 +712,6 @@ function imprFicheDocx(D, p, { tous, notes, pastille }) {
     const nomComplet = `${p.prenom || ""} ${p.nom || ""}`.trim();
     ajouter(P(T(nomComplet, { police: "Georgia", pt: 24 * s, gras: true }), { centre: true, apres: tw(60) }), lignes(nomComplet, 24 * s * 0.92, largeurCartePt) * 24 * s * 1.2 + 3 * s);
     ajouter(P(T(AnneesTxt(p), { pt: 12 * s, couleur: INK_SOFT }), { centre: true, apres: tw(120) }), 12 * s * 1.25 + 6 * s);
-    if (p.personnageRoman) ajouter(P(T(` 📖 Personnage de ${p.personnageRoman} `, { pt: 10 * s, couleur: PAPER, surligne: "#8B6F47" }), { centre: true, apres: tw(120) }), 10 * s * 1.25 + 6 * s);
     if (jeunes.length || adultes.length) {
       ajouter(P(T(jeunes.map(() => "🕊️").join("") + adultes.map(() => "🕯️").join(""), { pt: 15 * s }), { centre: true }), 15 * s * 1.35);
       const morceaux = [];
@@ -865,6 +884,53 @@ function BoutonOuvrirImpression({ fs, onClick, verrouille, indisponible }) {
     verrouille ? "🔒 Imprimer l'arbre" : "🖨️ Imprimer l'arbre", marques.size > 0 ? ` (${marques.size} ★)` : "");
 }
 
+// ---------- Aperçu : le vrai document Word, affiché page par page ----------
+function ApercuImpression({ fs, blob, onTelecharger, onFermer }) {
+  const h = React.createElement;
+  const cadreRef = React.useRef(null);
+  const pagesRef = React.useRef(null);
+  const [etat, setEtat] = React.useState({ pret: false, pages: 0, erreur: null });
+  React.useEffect(() => {
+    let annule = false;
+    const ajuster = () => {
+      // Sur petit écran, les pages A4 sont réduites à la largeur disponible.
+      if (cadreRef.current && pagesRef.current) pagesRef.current.style.zoom = Math.min(1, cadreRef.current.clientWidth / 830);
+    };
+    (async () => {
+      try {
+        const outil = await imprChargerApercu();
+        if (annule) return;
+        const tampon = document.createElement("div");
+        await outil.renderAsync(blob, tampon, tampon, { className: "apercu-docx", inWrapper: true, breakPages: true, ignoreLastRenderedPageBreak: true, useBase64URL: true });
+        if (annule || !pagesRef.current) return;
+        const pages = [...tampon.querySelectorAll("section.apercu-docx")];
+        // L'outil d'aperçu ne calcule pas les numéros de page : on les ajoute.
+        pages.forEach((page, i) => { const pied = page.querySelector("footer p"); if (pied) (pied.querySelector("span:last-of-type") || pied).append(String(i + 1)); });
+        // Lignes d'espacement du tableau : sans texte, elles gardent leur petite hauteur comme dans Word.
+        tampon.querySelectorAll("td > p:only-child").forEach((p) => { if (!p.textContent && !p.querySelector("img")) { p.style.lineHeight = "0"; p.style.minHeight = "0"; p.style.fontSize = "0"; } });
+        pagesRef.current.replaceChildren(tampon);
+        ajuster();
+        setEtat({ pret: true, pages: pages.length, erreur: null });
+      } catch (e) {
+        console.error("Erreur d'aperçu :", e);
+        if (!annule) setEtat({ pret: false, pages: 0, erreur: `L'aperçu n'a pas pu être affiché : ${e.message || e}` });
+      }
+    })();
+    window.addEventListener("resize", ajuster);
+    return () => { annule = true; window.removeEventListener("resize", ajuster); };
+  }, [blob]);
+  return h("div", { role: "dialog", "aria-label": "Aperçu avant impression", style: { position: "fixed", inset: 0, background: PAPER_DARK, zIndex: 90, display: "flex", flexDirection: "column" } },
+    h("style", null, ".apercu-docx-wrapper{background:transparent!important;padding:20px 16px!important} .apercu-docx-wrapper>section.apercu-docx{background:" + PAPER + "!important;margin-bottom:24px!important}"),
+    h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 20px", borderBottom: `3px solid ${INK}`, background: DEGRADE_ENTETE, flexWrap: "wrap", gap: 10 } },
+      h("div", { style: { fontFamily: "'Fraunces', Georgia, serif", fontSize: fs(22), fontWeight: 700 } }, `👁️ Aperçu${etat.pret ? ` (${etat.pages} page${etat.pages > 1 ? "s" : ""})` : ""}`),
+      h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } },
+        h("button", { className: "btn-big btn-primary", style: { padding: "10px 18px", fontSize: fs(16) }, onClick: onTelecharger }, "📄 Créer le document Word"),
+        h("button", { className: "btn-big", style: { padding: "10px 18px", fontSize: fs(16) }, onClick: onFermer }, "← Retour"))),
+    h("div", { ref: cadreRef, style: { flex: 1, overflow: "auto" } },
+      !etat.pret && h("p", { role: "status", style: { textAlign: "center", fontSize: fs(16), padding: 30 } }, etat.erreur || "⏳ Préparation de l'aperçu…"),
+      h("div", { ref: pagesRef })));
+}
+
 // ---------- Écran « Imprimer l'arbre (Word) » ----------
 function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, onOuvrirFiche }) {
   const h = React.createElement;
@@ -897,21 +963,30 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
     const tout = paire.every((c) => lignes.includes(c));
     setLignes(tout ? lignes.filter((x) => !paire.includes(x)) : [...new Set([...lignes, ...paire])]);
   };
-  const generer = async () => {
+  const [apercu, setApercu] = React.useState(null); // document Word affiché en aperçu
+  const creer = async () => {
     setEtat({ enCours: true, message: "Préparation du document…", erreur: null });
     try {
-      const blob = await imprCreerDocumentWord(modele, { notes, onProgres: (m) => setEtat((s) => ({ ...s, message: m })) });
-      const nomFichier = `Arbre-de-famille-${new Date().toISOString().slice(0, 10)}.docx`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url; a.download = nomFichier;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      setEtat({ enCours: false, message: `✅ Document Word créé : ${nomFichier}`, erreur: null });
+      return await imprCreerDocumentWord(modele, { notes, onProgres: (m) => setEtat((s) => ({ ...s, message: m })) });
     } catch (e) {
       console.error("Erreur de création du document Word :", e);
       setEtat({ enCours: false, message: null, erreur: `Le document n'a pas pu être créé : ${e.message || e}` });
+      return null;
     }
+  };
+  const telecharger = (blob) => {
+    const nomFichier = `Arbre-de-famille-${new Date().toISOString().slice(0, 10)}.docx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = nomFichier;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setEtat({ enCours: false, message: `✅ Document Word créé : ${nomFichier}`, erreur: null });
+  };
+  const generer = async () => { const blob = await creer(); if (blob) telecharger(blob); };
+  const ouvrirApercu = async () => {
+    const blob = await creer();
+    if (blob) { setEtat({ enCours: false, message: null, erreur: null }); setApercu(blob); }
   };
 
   const titreSection = (txt) => h("div", { style: { fontFamily: "'Fraunces', Georgia, serif", fontSize: fs(20), fontWeight: 700, margin: "26px 0 10px" } }, txt);
@@ -919,9 +994,11 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
   const peutGenerer = modele.fiches.length > 0 && !cercleVide && !etat.enCours;
 
   return h("div", { style: { position: "fixed", inset: 0, background: PAPER, zIndex: 80, display: "flex", flexDirection: "column" } },
+    apercu && h(ApercuImpression, { fs, blob: apercu, onFermer: () => setApercu(null), onTelecharger: () => { telecharger(apercu); setApercu(null); } }),
     h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 20px", borderBottom: `3px solid ${INK}`, background: DEGRADE_ENTETE, flexWrap: "wrap", gap: 10 } },
       h("div", { style: { fontFamily: "'Fraunces', Georgia, serif", fontSize: fs(22), fontWeight: 700 } }, "🖨️ Imprimer l'arbre (Word)"),
       h("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } },
+        h("button", { className: "btn-big", style: { padding: "10px 18px", fontSize: fs(16), opacity: peutGenerer ? 1 : 0.5 }, disabled: !peutGenerer, onClick: ouvrirApercu }, "👁️ Aperçu"),
         h("button", { className: "btn-big btn-primary", style: { padding: "10px 18px", fontSize: fs(16), opacity: peutGenerer ? 1 : 0.5 }, disabled: !peutGenerer, onClick: generer }, etat.enCours ? "⏳ Création…" : "📄 Créer le document Word"),
         h("button", { className: "btn-big", style: { padding: "10px 18px", fontSize: fs(16) }, onClick: onFermer }, "✕ Fermer"))),
     h("div", { style: { flex: 1, overflow: "auto", padding: "10px 16px 60px" } },
