@@ -21,6 +21,7 @@ const IMPR_CLE_LIGNES = "arbre_impression_lignes";
 const IMPR_CLE_RACINE = "arbre_impression_racine";
 const IMPR_CLE_GENERATIONS = "arbre_impression_generations";
 const IMPR_GENERATIONS_DEFAUT = 5; // anneaux autour du centre (parents = 1, grands-parents = 2…)
+const IMPR_CLE_SEXES = "arbre_impression_sexes";
 const IMPR_DOCX_URL = "https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js";
 // Les 8 lignes, dans l'ordre des numéros d'ancêtres (Sosa 8 à 15) :
 // pour chaque grand-parent (Sosa 4 à 7), la ligne de son père puis celle de sa mère.
@@ -92,6 +93,18 @@ function imprEcrireGenerations(n) {
   try { window.localStorage.setItem(IMPR_CLE_GENERATIONS, String(n)); } catch (e) { /* ignoré */ }
 }
 
+// Homme (H) / femme (F), choisi à la main quand les données ne le disent pas.
+function imprLireSexes() {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(IMPR_CLE_SEXES) || "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  } catch (e) { /* ignoré */ }
+  return {};
+}
+function imprEcrireSexes(v) {
+  try { window.localStorage.setItem(IMPR_CLE_SEXES, JSON.stringify(v)); } catch (e) { /* ignoré */ }
+}
+
 // ---------- Petits outils ----------
 function imprGen(s) { let g = 0; while (s > 1) { s = Math.floor(s / 2); g++; } return g; }
 // Lignes (parmi les 8) situées « au-dessus » d'une case Sosa.
@@ -126,7 +139,7 @@ function imprTrierParAnnee(a, b) {
 }
 
 // ---------- Modèle : qui va où dans le cercle, quelles fiches ----------
-function imprConstruireModele({ personnes, modifications, marques, lignes, racineId, generations }) {
+function imprConstruireModele({ personnes, modifications, marques, lignes, racineId, generations, sexes }) {
   const parId = new Map();
   (personnes || []).forEach((p) => { if (p && !p.supprime) parId.set(p.id, p); });
   // Ancêtres au-delà des 6 générations du diagramme (« Voyage dans le temps »).
@@ -187,7 +200,7 @@ function imprConstruireModele({ personnes, modifications, marques, lignes, racin
   };
 
   const racine = racineId ? parId.get(racineId) : null;
-  if (racine) return imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignesPersonne, generations });
+  if (racine) return imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignesPersonne, generations, sexes });
 
   // Ancêtres directs des branches choisies, jusqu'à la génération voulue.
   const ancetres = [...sosa.keys()].filter((s) => poids(s) > 0);
@@ -228,8 +241,117 @@ function imprConstruireModele({ personnes, modifications, marques, lignes, racin
   return { sosa, inclus, ancetresIds, generationsMax, D, poids, lignes: IMPR_TOUTES_LIGNES.filter((l) => lignesSet.has(l)), fiches, autres, horsBranches, comptesParLigne, trouverP, tous, centre };
 }
 
+// ---------- Lien de parenté avec la personne centrale ----------
+// Le sexe n'est connu que pour les pères et mères des données ; sinon on utilise le choix
+// fait à l'écran, ou les deux formes (« Oncle / Tante »). On ne devine jamais d'après le prénom.
+function imprCreerParente({ racine, parId, tous, sosasDe, conjoints, sexes }) {
+  const peres = new Set(), meres = new Set();
+  tous.forEach((k) => { if (k.pereId) peres.add(k.pereId); if (k.mereId) meres.add(k.mereId); });
+  const sexeConnu = (id) => (peres.has(id) ? "H" : meres.has(id) ? "F" : null);
+  const sexeDe = (id) => sexeConnu(id) || (sexes && (sexes[id] === "H" || sexes[id] === "F") ? sexes[id] : null);
+  const arriere = (n) => "arrière-".repeat(Math.max(0, n));
+  const maj = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+  // Distances (en générations) entre une personne et chacun de ses ancêtres, elle-même comprise.
+  const remonter = (id) => {
+    const d = new Map([[id, 0]]);
+    const file = [id];
+    while (file.length) {
+      const x = file.shift();
+      const p = parId.get(x);
+      if (!p || d.get(x) >= 30) continue;
+      [p.pereId, p.mereId].forEach((y) => { if (y && !d.has(y)) { d.set(y, d.get(x) + 1); file.push(y); } });
+    }
+    return d;
+  };
+  const distRacine = remonter(racine.id);
+  // a = générations de la personne centrale à l'ancêtre commun, b = de l'autre personne à cet ancêtre.
+  const lienDeSang = (id) => {
+    let m = null;
+    remonter(id).forEach((b, x) => {
+      const a = distRacine.get(x);
+      if (a !== undefined && (!m || a + b < m.a + m.b || (a + b === m.a + m.b && a < m.a))) m = { a, b, commun: x };
+    });
+    if (!m) {
+      fratrieDe(tous, parId.get(id) || {}).forEach((g) => {
+        const a = distRacine.get(g.id);
+        if (a !== undefined && (!m || a + 1 < m.a)) m = { a: a + 1, b: 1, commun: null, viaFratrie: g.id };
+      });
+    }
+    return m;
+  };
+  const cotes = (id) => {
+    const c = new Set((sosasDe.get(id) || []).filter((s) => s > 1).map((s) => { while (s > 3) s = Math.floor(s / 2); return s; }));
+    return c.size === 1 ? (c.has(2) ? "paternel" : "maternel") : c.size === 2 ? "deux" : null;
+  };
+  const precisionCote = (c) => (c === "deux" ? "côtés paternel et maternel" : c ? `côté ${c}` : null);
+
+  const nommerSang = (id, l) => {
+    const sx = sexeDe(id);
+    const t = (h, f, neutre) => (sx === "H" ? h : sx === "F" ? f : neutre || `${h} / ${f}`);
+    const { a, b } = l;
+    const cote = a >= 2 ? cotes(l.commun || l.viaFratrie) : null;
+    if (b === 0) {
+      if (a === 1) return { lien: t("père", "mère") };
+      if (a === 2 && cote && cote !== "deux") return { lien: t(`grand-père ${cote}`, `grand-mère ${cote}le`) };
+      if (a <= 5) return { lien: t(`${arriere(a - 2)}grand-père`, `${arriere(a - 2)}grand-mère`), precision: precisionCote(cote) };
+      return { lien: `ancêtre à la ${a}e génération`, precision: precisionCote(cote) };
+    }
+    if (a === 0) {
+      if (b === 1) return { lien: t("fils", "fille", "enfant") };
+      return { lien: t(`${arriere(b - 2)}petit-fils`, `${arriere(b - 2)}petite-fille`, `${arriere(b - 2)}petit-enfant`) };
+    }
+    if (a === 1 && b === 1) {
+      const p = parId.get(id);
+      const memePere = p.pereId && p.pereId === racine.pereId, memeMere = p.mereId && p.mereId === racine.mereId;
+      if (memePere && !memeMere) return { lien: t("demi-frère", "demi-sœur"), precision: "par le père" };
+      if (memeMere && !memePere) return { lien: t("demi-frère", "demi-sœur"), precision: "par la mère" };
+      return { lien: t("frère", "sœur") };
+    }
+    if (a === 1) return b === 2 ? { lien: t("neveu", "nièce") } : { lien: t(`${arriere(b - 3)}petit-neveu`, `${arriere(b - 3)}petite-nièce`) };
+    if (b === 1) return { lien: a === 2 ? t("oncle", "tante") : t(`${arriere(a - 3)}grand-oncle`, `${arriere(a - 3)}grand-tante`), precision: precisionCote(cote) };
+    if (a === 2 && b === 2) return { lien: t("cousin germain", "cousine germaine"), precision: precisionCote(cote) };
+    const c = l.commun && parId.get(l.commun);
+    return { lien: t("cousin", "cousine"), precision: c ? `ancêtre commun : ${c.prenom || ""} ${c.nom || ""}`.trim() : null };
+  };
+
+  const nomCourt = (p) => `${(p.prenom || "").trim().split(/\s+/)[0]} ${(p.nom || "").trim()}`.trim();
+  const de = (nom) => (/^[aeiouyhœæ]/i.test(nom.normalize("NFD")) ? `d'${nom}` : `de ${nom}`);
+
+  const calculer = (id) => {
+    if (id === racine.id) return { court: "Personne au centre de l'arbre", complet: "Personne au centre de l'arbre", sexeUtile: false };
+    const sx = sexeDe(id);
+    const t = (h, f, neutre) => (sx === "H" ? h : sx === "F" ? f : neutre || `${h} / ${f}`);
+    let res = null;
+    const sang = lienDeSang(id);
+    if (sang) res = nommerSang(id, sang);
+    else {
+      let m = null;
+      const p = parId.get(id);
+      if (p) conjoints(p).forEach((y) => { const l = lienDeSang(y); if (l && (!m || l.a + l.b < m.l.a + m.l.b)) m = { y, l }; });
+      if (!m) return null;
+      const { a, b } = m.l;
+      const conjoint = t("conjoint", "conjointe", "conjoint(e)");
+      if (a === 0 && b === 0) res = { lien: conjoint };
+      else if (a === 0 && b === 1) res = { lien: t("gendre", "belle-fille") };
+      else if (a === 1 && b === 0) res = { lien: t("beau-père", "belle-mère"), precision: `${conjoint} ${de(nomCourt(parId.get(m.y)))}` };
+      else if (a === 1 && b === 1) res = { lien: t("beau-frère", "belle-sœur") };
+      else if (a === 2 && b === 1) res = { lien: t("oncle par alliance", "tante par alliance") };
+      else {
+        const l = nommerSang(m.y, m.l).lien;
+        const texte = `${conjoint} ${de(nomCourt(parId.get(m.y)))}`;
+        return { court: maj(texte), complet: `${maj(texte)}, ${l} ${de(nomCourt(racine))}`, sexeUtile: !sexeConnu(id) };
+      }
+    }
+    const fin = res.precision ? ` (${res.precision})` : "";
+    return { court: maj(res.lien) + fin, complet: `${maj(res.lien)} ${de(nomCourt(racine))}${fin}`, sexeUtile: !sexeConnu(id) && !/^ancêtre/.test(res.lien) };
+  };
+  const cache = new Map();
+  return (id) => { if (!cache.has(id)) cache.set(id, calculer(id)); return cache.get(id); };
+}
+
 // Variante : le cercle part d'une personne choisie (Sosa 1) et montre ses ancêtres.
-function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignesPersonne, generations }) {
+function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignesPersonne, generations, sexes }) {
   const sosa = new Map([[1, racine.id]]);
   const sosasDe = new Map([[racine.id, [1]]]);
   const file = [[1, racine.id]];
@@ -296,7 +418,7 @@ function imprModeleDepuisRacine({ racine, parId, tous, trouverP, marques, lignes
   const presentes = new Set();
   inclus.forEach((s) => { if (s > 1 || inclus.size === 1) lignesDuSlot(s).forEach((l) => presentes.add(l)); });
 
-  return { racine, sosa, inclus, ancetresIds, generationsMax, D, poids: () => 1, couleurSlot, lignes: IMPR_TOUTES_LIGNES.filter((l) => presentes.has(l)), fiches, autres, horsBranches, comptesParLigne: {}, trouverP, tous, centre: racine };
+  return { racine, sosa, inclus, ancetresIds, generationsMax, D, poids: () => 1, couleurSlot, lignes: IMPR_TOUTES_LIGNES.filter((l) => presentes.has(l)), fiches, autres, horsBranches, comptesParLigne: {}, trouverP, tous, centre: racine, parente: imprCreerParente({ racine, parId, tous, sosasDe, conjoints, sexes }) };
 }
 
 // ---------- Le cercle (roue des ancêtres), dessiné sur un canvas ----------
@@ -646,7 +768,7 @@ function imprOutilsDocx(D) {
 }
 
 // Reprend exactement le contenu de la fiche de l'app (CardView), sans les boutons.
-function imprFicheDocx(D, p, { tous, notes, pastille }) {
+function imprFicheDocx(D, p, { tous, notes, pastille, parente }) {
   const { T, P, bord, aucun, bordures4, cellule, boite } = imprOutilsDocx(D);
   const pere = p.pereId ? trouverOuFabriquerPersonne(tous, p.pereId) : null;
   const mere = p.mereId ? trouverOuFabriquerPersonne(tous, p.mereId) : null;
@@ -725,6 +847,7 @@ function imprFicheDocx(D, p, { tous, notes, pastille }) {
     const nomComplet = `${p.prenom || ""} ${p.nom || ""}`.trim();
     ajouter(P(T(nomComplet, { police: "Georgia", pt: 24 * s, gras: true }), { centre: true, apres: tw(60) }), lignes(nomComplet, 24 * s * 0.92, largeurCartePt) * 24 * s * 1.2 + 3 * s);
     ajouter(P(T(AnneesTxt(p), { pt: 12 * s, couleur: INK_SOFT }), { centre: true, apres: tw(120) }), 12 * s * 1.25 + 6 * s);
+    if (parente) ajouter(P(T(parente.complet, { pt: 12 * s, gras: true, couleur: IMPR_ETOILE_BORD }), { centre: true, apres: tw(120) }), lignes(parente.complet, 12 * s * 1.12, largeurCartePt) * 12 * s * 1.25 + 6 * s);
     if (jeunes.length || adultes.length) {
       ajouter(P(T(jeunes.map(() => "🕊️").join("") + adultes.map(() => "🕯️").join(""), { pt: 15 * s }), { centre: true }), 15 * s * 1.35);
       const morceaux = [];
@@ -842,7 +965,7 @@ async function imprCreerDocumentWord(modele, { notes, onProgres }) {
   if (modele.autres.length) {
     couverture.push(P([
       T("Également dans ce document : ", { pt: 9.5, gras: true }),
-      T(modele.autres.map((p) => `${p.prenom} ${p.nom}${imprAnneesCourtes(p) ? ` (${imprAnneesCourtes(p)})` : ""}`).join(" · "), { pt: 9.5 }),
+      T(modele.autres.map((p) => `${p.prenom} ${p.nom}${imprAnneesCourtes(p) ? ` (${imprAnneesCourtes(p)})` : ""}${modele.parente && modele.parente(p.id) ? `, ${modele.parente(p.id).court.replace(/^./, (c) => c.toLowerCase())}` : ""}`).join(" · "), { pt: 9.5 }),
     ], { centre: true }));
   }
 
@@ -852,7 +975,7 @@ async function imprCreerDocumentWord(modele, { notes, onProgres }) {
     progres(`Fiche ${i + 1} / ${modele.fiches.length} : ${p.prenom} ${p.nom}`);
     const pastille = await imprPastille(p, 360).catch(() => null);
     if (i > 0) fiches.push(P(T("", { pt: 1 }), { sautAvant: true }));
-    imprFicheDocx(D, p, { tous: modele.tous, notes, pastille }).forEach((b) => fiches.push(b));
+    imprFicheDocx(D, p, { tous: modele.tous, notes, pastille, parente: modele.parente ? modele.parente(p.id) : null }).forEach((b) => fiches.push(b));
   }
 
   const page = { size: { width: 11906, height: 16838 }, margin: { top: 851, bottom: 851, left: 851, right: 851, footer: 400 } };
@@ -953,10 +1076,12 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
   const choisirRacine = (p) => { setRacineEtat(p ? p.id : null); imprEcrireRacine(p ? p.id : null); };
   const [generations, setGenerationsEtat] = React.useState(imprLireGenerations);
   const setGenerations = (n) => { setGenerationsEtat(n); imprEcrireGenerations(n); };
+  const [sexes, setSexesEtat] = React.useState(imprLireSexes);
+  const choisirSexe = (id, v) => { const n = { ...sexes }; if (v) n[id] = v; else delete n[id]; setSexesEtat(n); imprEcrireSexes(n); };
   const [etat, setEtat] = React.useState({ enCours: false, message: null, erreur: null });
   const canvasRef = React.useRef(null);
   const setLignes = (l) => { const triees = IMPR_TOUTES_LIGNES.filter((x) => l.includes(x)); setLignesEtat(triees); imprEcrireLignes(triees); };
-  const modele = React.useMemo(() => imprConstruireModele({ personnes, modifications, marques, lignes, racineId, generations }), [personnes, modifications, marques, lignes, racineId, generations]);
+  const modele = React.useMemo(() => imprConstruireModele({ personnes, modifications, marques, lignes, racineId, generations, sexes }), [personnes, modifications, marques, lignes, racineId, generations, sexes]);
   const racine = modele.racine || null;
   const cercleVide = !racine && !modele.lignes.length;
 
@@ -1066,9 +1191,15 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
         modele.autres.length === 0
           ? h("div", { style: { ...carteStyle, fontStyle: "italic", color: INK_SOFT, fontSize: fs(15) } }, "Aucune personne ajoutée : seuls les ancêtres directs seront imprimés.")
           : h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
-              modele.autres.map((p) => h("span", { key: p.id, style: { display: "inline-flex", alignItems: "center", gap: 6, background: IMPR_ETOILE_FOND, border: `2px solid ${IMPR_ETOILE_BORD}`, borderRadius: 20, padding: "4px 6px 4px 12px", fontSize: fs(15) } },
-                h("span", { style: { cursor: onOuvrirFiche ? "pointer" : "default" }, onClick: onOuvrirFiche ? () => onOuvrirFiche(p) : undefined }, "★ ", p.prenom, " ", p.nom, h("span", { style: { color: INK_SOFT, fontSize: fs(13) } }, imprAnneesCourtes(p) ? ` (${imprAnneesCourtes(p)})` : "")),
-                h("button", { onClick: () => basculerMarqueImpression(p.id), "aria-label": `Retirer ${p.prenom} ${p.nom}`, style: { border: "none", background: "transparent", cursor: "pointer", fontSize: fs(16), color: INK, padding: "2px 6px" } }, "✕")))),
+              modele.autres.map((p) => {
+                const lien = modele.parente ? modele.parente(p.id) : null;
+                return h("span", { key: p.id, style: { display: "inline-flex", alignItems: "center", gap: 6, background: IMPR_ETOILE_FOND, border: `2px solid ${IMPR_ETOILE_BORD}`, borderRadius: 20, padding: "4px 6px 4px 12px", fontSize: fs(15) } },
+                  h("span", { style: { cursor: onOuvrirFiche ? "pointer" : "default" }, onClick: onOuvrirFiche ? () => onOuvrirFiche(p) : undefined }, "★ ", p.prenom, " ", p.nom, h("span", { style: { color: INK_SOFT, fontSize: fs(13) } }, imprAnneesCourtes(p) ? ` (${imprAnneesCourtes(p)})` : ""),
+                    lien && h("span", { style: { display: "block", fontSize: fs(13), fontWeight: 700 } }, lien.court)),
+                  lien && lien.sexeUtile && h("select", { value: sexes[p.id] || "", onChange: (e) => choisirSexe(p.id, e.target.value), "aria-label": `Homme ou femme : ${p.prenom} ${p.nom}`, style: { fontSize: fs(14), padding: "6px 4px", borderRadius: 8, border: `1px solid ${IMPR_ETOILE_BORD}`, background: PAPER, color: INK } },
+                    h("option", { value: "" }, "homme / femme ?"), h("option", { value: "H" }, "homme"), h("option", { value: "F" }, "femme")),
+                  h("button", { onClick: () => basculerMarqueImpression(p.id), "aria-label": `Retirer ${p.prenom} ${p.nom}`, style: { border: "none", background: "transparent", cursor: "pointer", fontSize: fs(16), color: INK, padding: "2px 6px" } }, "✕"));
+              })),
         modele.horsBranches > 0 && h("p", { style: { fontSize: fs(14), color: INK_SOFT, marginTop: 10 } },
           `${modele.horsBranches} autre${modele.horsBranches > 1 ? "s" : ""} personne${modele.horsBranches > 1 ? "s" : ""} marquée${modele.horsBranches > 1 ? "s" : ""} ${racine ? "sans lien de parenté avec cette personne" : "dans des branches non choisies"} (non incluse${modele.horsBranches > 1 ? "s" : ""}).`),
         marques.size > 0 && h("button", { className: "btn-big", style: { marginTop: 12, padding: "8px 16px", fontSize: fs(15), minHeight: 44 }, onClick: () => { if (window.confirm("Retirer toutes les étoiles ★ sur cet appareil ?")) ecrireMarquesImpression(new Set()); } }, "Tout désélectionner"),
