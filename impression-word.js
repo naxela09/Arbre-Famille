@@ -493,14 +493,25 @@ function imprPaginerListe(lointains) {
   });
   return pages;
 }
+// Ordre du document : couverture (page 1), liste des ancêtres plus lointains, puis les fiches.
+function imprPagination(modele) {
+  if (!modele.pagination) {
+    const liste = imprPaginerListe(modele.lointains);
+    const pageDe = new Map(); // id -> { page, numero } (numero : seulement dans la liste)
+    modele.fiches.forEach((p, i) => pageDe.set(p.id, { page: 2 + liste.length + i }));
+    liste.forEach((page, i) => page.forEach((e) => { if (e.personne && !pageDe.has(e.personne.id)) pageDe.set(e.personne.id, { page: 2 + i, numero: e.numero }); }));
+    modele.pagination = { liste, pageDe, total: 1 + liste.length + modele.fiches.length };
+  }
+  return modele.pagination;
+}
 function imprListeDocx(D, modele) {
   const { T, P } = imprOutilsDocx(D);
   const pt = IMPR_LISTE_PT;
   const blocs = [];
   const comptes = {};
   modele.lointains.forEach((e) => { comptes[e.gen] = (comptes[e.gen] || 0) + 1; });
-  imprPaginerListe(modele.lointains).forEach((page, i) => {
-    blocs.push(P(T("", { pt: 1 }), { sautAvant: true }));
+  imprPagination(modele).liste.forEach((page, i) => {
+    if (i > 0) blocs.push(P(T("", { pt: 1 }), { sautAvant: true }));
     if (i === 0) {
       blocs.push(P(T("Ancêtres plus lointains", { police: "Georgia", pt: 20, gras: true }), { centre: true, apres: 60 }));
       blocs.push(P(T("Les numéros entre parenthèses renvoient aux parents, plus loin dans cette liste.", { pt: 9, couleur: INK_SOFT }), { centre: true, apres: 60 }));
@@ -564,9 +575,17 @@ function imprInfoSlot(modele, s) {
   let fond;
   if (g === 0 || (g === 1 && !modele.couleurSlot)) fond = marque ? imprMelanger(base, INK, 0.12) : base;
   else fond = marque ? base : inclus ? imprMelanger(base, PAPER, 0.55) : imprMelanger(base, PAPER, 0.84);
-  // ▸ : dernier anneau, la lignée continue dans les pages suivantes.
+  // → : dernier anneau, la lignée continue à la page indiquée.
   const suite = !!(p && g === modele.D && (modele.lointains.length || modele.limite > modele.D) && (modele.sosa.has(2 * s) || modele.sosa.has(2 * s + 1)));
-  return { g, p, marque, inclus, suite, base, fond, texte: estCouleurSombre(fond) ? "#FFFFFF" : INK };
+  let pageSuite = null;
+  if (suite) {
+    const pages = imprPagination(modele).pageDe;
+    const ici = pages.get(id);
+    // Dans la liste, l'entrée de la personne renvoie à ses parents ; sinon, la page d'un parent.
+    const cible = ici && ici.numero ? ici : pages.get(modele.sosa.get(2 * s)) || pages.get(modele.sosa.get(2 * s + 1));
+    pageSuite = cible ? cible.page : null;
+  }
+  return { g, p, marque, inclus, suite, pageSuite, base, fond, texte: estCouleurSombre(fond) ? "#FFFFFF" : INK };
 }
 
 function imprPlacerTexte(ctx, c, { variantes, r0, r1, a0, a1, couleur, radial, maxPolice, centre }) {
@@ -723,25 +742,27 @@ async function imprDessinerCercle(canvas, modele, taille) {
     if (info.g === 0 || !info.inclus) return;
     const [r0, r1] = rayons[info.g];
     let variantes;
-    if (info.p) variantes = imprVariantesTexte(info.p, info.suite);
+    if (info.p) variantes = imprVariantesTexte(info.p, info.pageSuite);
     else if (info.g === 1) variantes = [[{ t: s === 2 ? "Lignée paternelle" : "Lignée maternelle", police: "Fraunces, Georgia, serif" }]];
     else return;
     imprPlacerTexte(ctx, c, { variantes, r0, r1, a0, a1, couleur: info.texte, radial: info.g >= 5, maxPolice: Math.max(14, (r1 - r0) * 0.24) });
   });
 }
 
-function imprVariantesTexte(p, suite) {
+function imprVariantesTexte(p, pageSuite) {
   const prenom = (p.prenom || "").trim();
   const premier = prenom.split(/\s+/)[0] || prenom;
-  const nom = (p.nom || "").trim() + (suite ? " ▸" : "");
+  const nom = (p.nom || "").trim();
   const annees = imprAnneesCourtes(p);
   const a = { t: annees, poids: "400", echelle: 0.85 };
-  return [
+  const variantes = [
     [{ t: prenom }, { t: nom }, a],
     [{ t: premier }, { t: nom }, a],
     [{ t: premier }, { t: nom }],
     [{ t: premier + " " + nom }],
   ];
+  // Renvoi vers la suite de la lignée : toujours visible, quitte à retirer les années.
+  return pageSuite ? variantes.map((l) => [...l, { t: `→ p. ${pageSuite}`, echelle: 0.9 }]) : variantes;
 }
 
 // ---------- Images pour Word ----------
@@ -873,7 +894,7 @@ function imprOutilsDocx(D) {
 }
 
 // Reprend exactement le contenu de la fiche de l'app (CardView), sans les boutons.
-function imprFicheDocx(D, p, { tous, notes, pastille, parente }) {
+function imprFicheDocx(D, p, { tous, notes, pastille, parente, renvoi }) {
   const { T, P, bord, aucun, bordures4, cellule, boite } = imprOutilsDocx(D);
   const pere = p.pereId ? trouverOuFabriquerPersonne(tous, p.pereId) : null;
   const mere = p.mereId ? trouverOuFabriquerPersonne(tous, p.mereId) : null;
@@ -917,8 +938,8 @@ function imprFicheDocx(D, p, { tous, notes, pastille, parente }) {
   // Relations (mêmes libellés, couleurs et ordre que les boutons de la fiche)
   const relations = [];
   const ajouterRel = (label, personne, extra = {}) => { if (personne) relations.push({ label, personne, ...extra }); };
-  ajouterRel("Père", pere);
-  ajouterRel("Mère", mere);
+  ajouterRel("Père", pere, { sousTitre: pere && renvoi ? renvoi(pere.id) : null });
+  ajouterRel("Mère", mere, { sousTitre: mere && renvoi ? renvoi(mere.id) : null });
   partenaires.forEach((pp, i) => ajouterRel(partenaires.length > 1 ? `Conjoint(e) ${i + 1}` : "Conjoint(e)", pp.personne, { couleur: COULEURS_RELATIONS["Conjoint(e)"], sousTitre: pp.implicite ? "parent des enfants communs — union non renseignée" : null }));
   fratrie.forEach((g) => {
     const memePere = g.pereId && p.pereId && g.pereId === p.pereId;
@@ -1061,8 +1082,8 @@ async function imprCreerDocumentWord(modele, { notes, onProgres }) {
     : toutes ? "Toutes les branches" : `Branche${nomsLignes.length > 1 ? "s" : ""} : ${nomsLignes.join(" · ")}`;
   const infosCercle = [...modele.inclus].map((s) => imprInfoSlot(modele, s));
   const legende = ["Case vide : ancêtre inconnu",
-    infosCercle.some((x) => x.p && !x.marque) ? "teinte claire : dans la liste à la fin" : null,
-    infosCercle.some((x) => x.suite) ? "▸ la lignée continue dans les pages suivantes" : null].filter(Boolean).join("   ·   ");
+    infosCercle.some((x) => x.p && !x.marque) ? "teinte claire : dans la liste, à partir de la page 2" : null,
+    infosCercle.some((x) => x.suite) ? "→ p. : la lignée continue à cette page" : null].filter(Boolean).join("   ·   ");
   const couverture = [
     P(T("Notre arbre de famille", { police: "Georgia", pt: 30, gras: true }), { centre: true, apres: 60 }),
     P(T(sousTitre, { pt: 10.5, couleur: INK_SOFT }), { centre: true, apres: 40 }),
@@ -1072,21 +1093,33 @@ async function imprCreerDocumentWord(modele, { notes, onProgres }) {
     P([T(legende, { pt: 9, couleur: INK_SOFT })], { centre: true, apres: 120 }),
   ];
   if (modele.autres.length) {
+    // La couverture doit tenir sur une page, sinon les renvois « → p. » seraient décalés.
+    const noms = [];
+    let longueur = 0;
+    modele.autres.forEach((p) => {
+      const lien = modele.parente && modele.parente(p.id);
+      const txt = `${p.prenom} ${p.nom}${imprAnneesCourtes(p) ? ` (${imprAnneesCourtes(p)})` : ""}${lien ? `, ${lien.court.replace(/^./, (c) => c.toLowerCase())}` : ""}`;
+      longueur += txt.length + 3;
+      if (longueur <= 750) noms.push(txt);
+    });
+    const reste = modele.autres.length - noms.length;
+    if (reste) noms.push(`et ${reste} autre${reste > 1 ? "s" : ""} personne${reste > 1 ? "s" : ""}`);
     couverture.push(P([
       T("Également dans ce document : ", { pt: 9.5, gras: true }),
-      T(modele.autres.map((p) => `${p.prenom} ${p.nom}${imprAnneesCourtes(p) ? ` (${imprAnneesCourtes(p)})` : ""}${modele.parente && modele.parente(p.id) ? `, ${modele.parente(p.id).court.replace(/^./, (c) => c.toLowerCase())}` : ""}`).join(" · "), { pt: 9.5 }),
+      T(noms.join(" · "), { pt: 9.5 }),
     ], { centre: true }));
   }
 
-  const fiches = [];
+  const pagination = imprPagination(modele);
+  const renvoi = (id) => { const x = pagination.pageDe.get(id); return x && x.numero ? `voir la liste, n° ${x.numero}, page ${x.page}` : null; };
+  const fiches = imprListeDocx(D, modele);
   for (let i = 0; i < modele.fiches.length; i++) {
     const p = modele.fiches[i];
     progres(`Fiche ${i + 1} / ${modele.fiches.length} : ${p.prenom} ${p.nom}`);
     const pastille = await imprPastille(p, 360).catch(() => null);
-    if (i > 0) fiches.push(P(T("", { pt: 1 }), { sautAvant: true }));
-    imprFicheDocx(D, p, { tous: modele.tous, notes, pastille, parente: modele.parente ? modele.parente(p.id) : null }).forEach((b) => fiches.push(b));
+    if (fiches.length) fiches.push(P(T("", { pt: 1 }), { sautAvant: true }));
+    imprFicheDocx(D, p, { tous: modele.tous, notes, pastille, renvoi, parente: modele.parente ? modele.parente(p.id) : null }).forEach((b) => fiches.push(b));
   }
-  if (modele.lointains.length) imprListeDocx(D, modele).forEach((b) => fiches.push(b));
 
   const page = { size: { width: 11906, height: 16838 }, margin: { top: 851, bottom: 851, left: 851, right: 851, footer: 400 } };
   const doc = new D.Document({
@@ -1194,7 +1227,7 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
   const canvasRef = React.useRef(null);
   const setLignes = (l) => { const triees = IMPR_TOUTES_LIGNES.filter((x) => l.includes(x)); setLignesEtat(triees); imprEcrireLignes(triees); };
   const modele = React.useMemo(() => imprConstruireModele({ personnes, modifications, marques, lignes, racineId, generations, sexes, liste }), [personnes, modifications, marques, lignes, racineId, generations, sexes, liste]);
-  const pagesListe = React.useMemo(() => imprPaginerListe(modele.lointains).length, [modele]);
+  const pagesListe = React.useMemo(() => imprPagination(modele).liste.length, [modele]);
   const racine = modele.racine || null;
   const cercleVide = !racine && !modele.lignes.length;
 
@@ -1300,7 +1333,7 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
           h("p", { style: { margin: "6px 0 0", fontSize: fs(14), color: INK_SOFT } }, "1 = parents, 2 = grands-parents, 3 = arrière-grands-parents…"),
           modele.limite < modele.generationsMax && h("label", { style: { display: "flex", alignItems: "center", gap: 10, marginTop: 14, fontSize: fs(16), cursor: "pointer" } },
             h("input", { type: "checkbox", checked: liste, onChange: () => setListe(!liste), style: { width: 22, height: 22, flexShrink: 0 } }),
-            h("span", null, "Ajouter à la fin la liste des ancêtres plus lointains", liste ? ` (${modele.lointains.length} personnes)` : "")),
+            h("span", null, "Ajouter après le cercle la liste des ancêtres plus lointains", liste ? ` (${modele.lointains.length} personnes)` : "")),
           modele.generationsMax > IMPR_CERCLE_MAX && h("p", { style: { margin: "10px 0 0", fontSize: fs(14), color: INK_SOFT } }, `Le cercle montre ${IMPR_CERCLE_MAX} générations au maximum, pour que les noms restent lisibles.`)),
 
         titreSection(`${racine ? 3 : 4}. Personnes ajoutées ★ (${modele.autres.length})`),
