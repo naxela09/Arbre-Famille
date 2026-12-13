@@ -751,10 +751,10 @@ function BoutonMarqueImpression({ fs, personneId }) {
   }, actif ? "★ À imprimer" : "☆ À imprimer");
 }
 
-function BoutonOuvrirImpression({ fs, onClick }) {
+function BoutonOuvrirImpression({ fs, onClick, verrouille, indisponible }) {
   const marques = useMarquesImpression();
-  return React.createElement("button", { className: "btn-big", style: { padding: "10px 20px", fontSize: fs(18) }, onClick },
-    "🖨️ Imprimer l'arbre", marques.size > 0 ? ` (${marques.size} ★)` : "");
+  return React.createElement("button", { className: "btn-big", style: { padding: "10px 20px", fontSize: fs(18), opacity: indisponible ? 0.5 : 1 }, onClick },
+    verrouille ? "🔒 Imprimer l'arbre" : "🖨️ Imprimer l'arbre", marques.size > 0 ? ` (${marques.size} ★)` : "");
 }
 
 // ---------- Écran « Imprimer l'arbre (Word) » ----------
