@@ -1145,22 +1145,39 @@ async function imprCreerDocumentWord(modele, { notes, onProgres }) {
 }
 
 // ---------- Boutons pour l'app ----------
-function BoutonMarqueImpression({ fs, personneId }) {
+// Ligne directe de la personne au centre (ou de toute la famille) : toujours imprimée,
+// donc ni bouton ni étoile pour ces personnes. Résultat gardé tant que rien ne change.
+const imprCacheDirecte = new WeakMap();
+function estLigneDirecteImpression(id, personnes) {
+  if (!personnes) return false;
+  const racineId = imprLireRacine();
+  let c = imprCacheDirecte.get(personnes);
+  if (!c || c.racineId !== racineId) {
+    const modele = imprConstruireModele({ personnes, marques: new Set(), lignes: IMPR_TOUTES_LIGNES, racineId });
+    c = { racineId, ids: new Set(modele.sosa.values()) };
+    imprCacheDirecte.set(personnes, c);
+  }
+  return c.ids.has(id);
+}
+
+function BoutonMarqueImpression({ fs, personneId, personnes }) {
   const marques = useMarquesImpression();
+  if (estLigneDirecteImpression(personneId, personnes)) return null;
   const actif = marques.has(personneId);
   return React.createElement("button", {
     className: "btn-big",
     style: { padding: "10px 20px", fontSize: fs(16), background: actif ? IMPR_ETOILE_FOND : PAPER, border: actif ? `3px solid ${IMPR_ETOILE_BORD}` : undefined },
     "aria-pressed": actif,
-    title: "Ajouter cette personne à l'arbre à imprimer (les ancêtres directs y sont déjà automatiquement)",
+    title: "Ajouter cette personne à l'arbre à imprimer",
     onClick: () => basculerMarqueImpression(personneId),
   }, actif ? "★ À imprimer" : "☆ À imprimer");
 }
 
-function BoutonOuvrirImpression({ fs, onClick, verrouille, indisponible }) {
+function BoutonOuvrirImpression({ fs, onClick, verrouille, indisponible, personnes }) {
   const marques = useMarquesImpression();
+  const nbAjouts = [...marques].filter((id) => !estLigneDirecteImpression(id, personnes)).length;
   return React.createElement("button", { className: "btn-big", style: { padding: "10px 20px", fontSize: fs(18), opacity: indisponible ? 0.5 : 1 }, onClick },
-    verrouille ? "🔒 Imprimer l'arbre" : "🖨️ Imprimer l'arbre", marques.size > 0 ? ` (${marques.size} ★)` : "");
+    verrouille ? "🔒 Imprimer l'arbre" : "🖨️ Imprimer l'arbre", nbAjouts > 0 ? ` (${nbAjouts} ★)` : "");
 }
 
 // ---------- Aperçu : le vrai document Word, affiché page par page ----------
@@ -1291,7 +1308,7 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
       h("div", { style: { maxWidth: 860, margin: "0 auto" } },
         (etat.message || etat.erreur) && h("div", { role: "status", style: { marginTop: 16, padding: "12px 16px", borderRadius: 12, border: `2px solid ${etat.erreur ? "#8B3A3A" : INK}`, background: etat.erreur ? "#F2DCE0" : PAPER_DARK, fontSize: fs(15) } }, etat.erreur || etat.message),
         h("p", { style: { fontSize: fs(15), color: INK_SOFT, marginTop: 16, lineHeight: 1.5 } },
-          "Le document contient l'arbre en cercle sur la page de couverture, puis une page A4 par personne. Les ancêtres directs sont inclus automatiquement. Pour ajouter quelqu'un d'autre (descendant, frère ou sœur, oncle, conjoint…), ouvrez sa fiche et touchez « ☆ À imprimer » : cette personne aura sa page, mais pas de case dans le cercle."),
+          "Le document contient l'arbre en cercle sur la page de couverture, puis une page A4 par personne. Les ancêtres directs sont inclus automatiquement. Pour ajouter quelqu'un d'autre (descendant, frère ou sœur, oncle, conjoint…), ouvrez sa fiche et touchez « ☆ À imprimer » : cette personne aura sa page, mais pas de case dans le cercle. Ce bouton n'apparaît pas pour les ancêtres directs."),
 
         titreSection("1. Qui est au centre du cercle ?"),
         h("div", { style: carteStyle },
