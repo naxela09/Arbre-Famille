@@ -933,6 +933,7 @@ function imprFicheDocx(D, p, { tous, notes, pastille, parente, renvoi }) {
   ligneInfo("Cimetière", p.deces?.cimetiere);
   ligneInfo("Profession", p.profession?.metier || null);
   ligneInfo("Religion", p.religion || null);
+  ligneInfo("Armoiries", p.armoiriesDescription || null);
   const liensWeb = (p.liensSources || []).filter((l) => l && l.url);
   liensWeb.forEach((l, i) => ligneInfo(liensWeb.length > 1 ? `Source Internet (${i + 1}/${liensWeb.length})` : "Source Internet", l.titre ? `${l.titre} : ${l.url}` : l.url));
   domiciles.forEach((d, i) => ligneInfo(domiciles.length > 1 ? `Domicile (${i + 1}/${domiciles.length})` : "Domicile", d.lieu ? `${d.lieu}${d.date ? ` (${d.date})` : ""}` : null));
