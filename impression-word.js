@@ -4,7 +4,7 @@
 // - Les ancêtres directs sont inclus automatiquement, jusqu'au nombre de
 //   générations choisi.
 //   Les ancêtres encore plus lointains peuvent être ajoutés sous forme de liste.
-// - On marque d'une étoile (★), depuis leur fiche, les autres personnes à
+// - On marque d'une étoile (★), dans l'écran d'impression, les autres personnes à
 //   ajouter : descendants, frères et sœurs, oncles, conjoints…
 //   Ces marques restent uniquement sur cet appareil (localStorage).
 // - On choisit la personne au centre du cercle (l'arbre montre alors ses
@@ -1164,17 +1164,26 @@ function estLigneDirecteImpression(id, personnes) {
   return c.ids.has(id);
 }
 
-function BoutonMarqueImpression({ fs, personneId, personnes }) {
-  const marques = useMarquesImpression();
-  if (estLigneDirecteImpression(personneId, personnes)) return null;
-  const actif = marques.has(personneId);
-  return React.createElement("button", {
-    className: "btn-big",
-    style: { padding: "10px 20px", fontSize: fs(16), background: actif ? IMPR_ETOILE_FOND : PAPER, border: actif ? `3px solid ${IMPR_ETOILE_BORD}` : undefined },
-    "aria-pressed": actif,
-    title: "Ajouter cette personne à l'arbre à imprimer",
-    onClick: () => basculerMarqueImpression(personneId),
-  }, actif ? "★ À imprimer" : "☆ À imprimer");
+// Recherche, dans l'écran d'impression, des personnes à ajouter (hors ligne directe).
+function ChoixPersonnesImpression({ fs, personnes, exclus }) {
+  const h = React.createElement;
+  const [texte, setTexte] = React.useState("");
+  const requete = sansAccents(texte.trim());
+  const vus = new Set();
+  const resultats = requete.length < 2 ? [] : (personnes || []).filter((p) => {
+    if (!p || vus.has(p.id) || exclus.has(p.id)) return false;
+    if (!sansAccents(`${p.prenom || ""} ${p.nom || ""}`).includes(requete)) return false;
+    vus.add(p.id); return true;
+  }).slice(0, 15);
+  return h("div", { style: { marginBottom: 12 } },
+    h("input", { value: texte, onChange: (e) => setTexte(e.target.value), placeholder: "Ajouter une personne : prénom ou nom…", "aria-label": "Chercher une personne à ajouter",
+      style: { width: "100%", fontSize: fs(15), padding: "9px 11px", borderRadius: 10, border: `2px solid ${INK}`, boxSizing: "border-box", fontFamily: "'Atkinson Hyperlegible', Verdana, sans-serif" } }),
+    resultats.length > 0 && h("div", { style: { marginTop: 6, maxHeight: 260, overflowY: "auto" } },
+      resultats.map((p) => h("button", { key: p.id, type: "button", className: "btn-big", style: { display: "block", width: "100%", textAlign: "left", padding: "8px 10px", marginBottom: 6, fontSize: fs(14) },
+        onClick: () => { basculerMarqueImpression(p.id); setTexte(""); } },
+        h("div", { style: { fontWeight: 700 } }, "☆ ", p.prenom, " ", p.nom),
+        h("div", { style: { fontSize: fs(12), color: INK_SOFT, fontWeight: 400 } }, AnneesTxt(p), p._arbreNom ? ` — ${p._arbreNom}` : "")))),
+    requete.length >= 2 && resultats.length === 0 && h("p", { style: { fontSize: fs(13), color: INK_SOFT } }, "Aucune personne trouvée (les ancêtres directs et les personnes déjà ajoutées n'apparaissent pas)."));
 }
 
 function BoutonOuvrirImpression({ fs, onClick, verrouille, indisponible, personnes }) {
@@ -1312,7 +1321,7 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
       h("div", { style: { maxWidth: 860, margin: "0 auto" } },
         (etat.message || etat.erreur) && h("div", { role: "status", style: { marginTop: 16, padding: "12px 16px", borderRadius: 12, border: `2px solid ${etat.erreur ? "#8B3A3A" : INK}`, background: etat.erreur ? "#F2DCE0" : PAPER_DARK, fontSize: fs(15) } }, etat.erreur || etat.message),
         h("p", { style: { fontSize: fs(15), color: INK_SOFT, marginTop: 16, lineHeight: 1.5 } },
-          "Le document contient l'arbre en cercle sur la page de couverture, puis une page A4 par personne. Les ancêtres directs sont inclus automatiquement. Pour ajouter quelqu'un d'autre (descendant, frère ou sœur, oncle, conjoint…), ouvrez sa fiche et touchez « ☆ À imprimer » : cette personne aura sa page, mais pas de case dans le cercle. Ce bouton n'apparaît pas pour les ancêtres directs."),
+          "Le document contient l'arbre en cercle sur la page de couverture, puis une page A4 par personne. Les ancêtres directs sont inclus automatiquement. Pour ajouter quelqu'un d'autre (descendant, frère ou sœur, oncle, conjoint…), cherchez-le plus bas dans « Personnes ajoutées ★ » : cette personne aura sa page, mais pas de case dans le cercle."),
 
         titreSection("1. Qui est au centre du cercle ?"),
         h("div", { style: carteStyle },
@@ -1358,6 +1367,7 @@ function PanneauImpressionWord({ fs, personnes, notes, modifications, onFermer, 
           modele.generationsMax > IMPR_CERCLE_MAX && h("p", { style: { margin: "10px 0 0", fontSize: fs(14), color: INK_SOFT } }, `Le cercle montre ${IMPR_CERCLE_MAX} générations au maximum, pour que les noms restent lisibles.`)),
 
         titreSection(`${racine ? 3 : 4}. Personnes ajoutées ★ (${modele.autres.length})`),
+        h(ChoixPersonnesImpression, { fs, personnes, exclus: new Set([...modele.sosa.values(), ...marques]) }),
         modele.autres.length === 0
           ? h("div", { style: { ...carteStyle, fontStyle: "italic", color: INK_SOFT, fontSize: fs(15) } }, "Aucune personne ajoutée : seuls les ancêtres directs seront imprimés.")
           : h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
