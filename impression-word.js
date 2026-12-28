@@ -461,7 +461,8 @@ function imprListerLointains({ sosa, slots, limite, ancetresIds, trouverP }) {
       const p = id ? trouverP(id) : null;
       return p ? `${p.prenom || ""} ${p.nom || ""}`.trim() + (numeros.has(id) ? ` (n° ${numeros.get(id)})` : "") : null;
     };
-    const pere = parent(e.personne.pereId), mere = parent(e.personne.mereId);
+    const nomPere = parent(e.personne.pereId), mere = parent(e.personne.mereId);
+    const pere = nomPere && precisionPereLegal(e.personne) ? `${nomPere} (père légal)` : nomPere;
     e.parents = pere && mere ? `parents : ${pere} et ${mere}` : pere ? `père : ${pere}` : mere ? `mère : ${mere}` : "parents inconnus";
   });
   return liste;
@@ -942,7 +943,8 @@ function imprFicheDocx(D, p, { tous, notes, pastille, parente, renvoi }) {
   // Relations (mêmes libellés, couleurs et ordre que les boutons de la fiche)
   const relations = [];
   const ajouterRel = (label, personne, extra = {}) => { if (personne) relations.push({ label, personne, ...extra }); };
-  ajouterRel("Père", pere, { sousTitre: pere && renvoi ? renvoi(pere.id) : null });
+  const pereLegal = precisionPereLegal(p);
+  ajouterRel(pereLegal ? "Père légal" : "Père", pere, { sousTitre: [pereLegal, pere && renvoi ? renvoi(pere.id) : null].filter(Boolean).join(" — ") || null });
   ajouterRel("Mère", mere, { sousTitre: mere && renvoi ? renvoi(mere.id) : null });
   partenaires.forEach((pp, i) => ajouterRel(partenaires.length > 1 ? `Conjoint(e) ${i + 1}` : "Conjoint(e)", pp.personne, { couleur: COULEURS_RELATIONS["Conjoint(e)"], sousTitre: pp.implicite ? "parent des enfants communs — union non renseignée" : null }));
   fratrie.forEach((g) => {
@@ -958,7 +960,7 @@ function imprFicheDocx(D, p, { tous, notes, pastille, parente, renvoi }) {
     const viaArbre = autreId ? trouver(tous, autreId) : null;
     const viaMariage = autreId ? mariagesListe.find((m) => m.partnerId === autreId) : null;
     const nomAutre = viaArbre ? `${viaArbre.prenom} ${viaArbre.nom}` : viaMariage ? `${viaMariage.prenom} ${viaMariage.nom}` : null;
-    const sousTitre = autresParents.size > 1 ? (nomAutre ? `avec ${nomAutre}` : "avec un autre parent (non documenté)") : null;
+    const sousTitre = [autresParents.size > 1 ? (nomAutre ? `avec ${nomAutre}` : "avec un autre parent (non documenté)") : null, k.pereId === p.id ? precisionPereLegal(k) : null].filter(Boolean).join(" — ") || null;
     ajouterRel("Enfant", k, { ligneDirecte: !k.estFratrie, sousTitre });
   });
   const colonnes = relations.length > 6 ? 2 : 1; // au-delà de 6 : deux colonnes pour tenir sur la page
