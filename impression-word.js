@@ -462,7 +462,7 @@ function imprListerLointains({ sosa, slots, limite, ancetresIds, trouverP }) {
       return p ? `${p.prenom || ""} ${p.nom || ""}`.trim() + (numeros.has(id) ? ` (n° ${numeros.get(id)})` : "") : null;
     };
     const nomPere = parent(e.personne.pereId), mere = parent(e.personne.mereId);
-    const pere = nomPere && precisionPereLegal(e.personne) ? `${nomPere} (père légal)` : nomPere;
+    const pere = nomPere && precisionPereLegal(e.personne) ? `${nomPere} (${libellePere(e.personne).toLowerCase()})` : nomPere;
     e.parents = pere && mere ? `parents : ${pere} et ${mere}` : pere ? `père : ${pere}` : mere ? `mère : ${mere}` : "parents inconnus";
   });
   return liste;
@@ -944,7 +944,7 @@ function imprFicheDocx(D, p, { tous, notes, pastille, parente, renvoi }) {
   const relations = [];
   const ajouterRel = (label, personne, extra = {}) => { if (personne) relations.push({ label, personne, ...extra }); };
   const pereLegal = precisionPereLegal(p);
-  ajouterRel(pereLegal ? "Père légal" : "Père", pere, { sousTitre: [pereLegal, pere && renvoi ? renvoi(pere.id) : null].filter(Boolean).join(" — ") || null });
+  ajouterRel(libellePere(p), pere, { sousTitre: [pereLegal, pere && renvoi ? renvoi(pere.id) : null].filter(Boolean).join(" — ") || null });
   ajouterRel("Mère", mere, { sousTitre: mere && renvoi ? renvoi(mere.id) : null });
   partenaires.forEach((pp, i) => ajouterRel(partenaires.length > 1 ? `Conjoint(e) ${i + 1}` : "Conjoint(e)", pp.personne, { couleur: COULEURS_RELATIONS["Conjoint(e)"], sousTitre: pp.implicite ? "parent des enfants communs — union non renseignée" : null }));
   fratrie.forEach((g) => {
